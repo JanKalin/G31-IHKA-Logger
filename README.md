@@ -18,7 +18,7 @@ Custom Android (Kotlin / Jetpack Compose) + Python diagnostic suite for **BMW G3
 
 Each GitHub Release also includes the desktop analyzers in two forms:
 
-* **Windows standalone executables (no Python required):** download **`plot_ihka_log.exe`** and **`plot_ihka_map.exe`** directly from **[Releases](https://github.com/JanKalin/G31-IHKA-Logger/releases)**. You can run them from Command Prompt / PowerShell with the exact same options shown in Sections 3–4, or drag-and-drop one or more `.csv` log files directly onto either `.exe` in File Explorer. *(Because the binaries are unsigned, Windows SmartScreen may show a warning on first run — click **More info → Run anyway**.)*
+* **Windows standalone executables (no Python required):** download **`plot_ihka_log.exe`** and **`plot_ihka_map.exe`** directly from **[Releases](https://github.com/JanKalin/G31-IHKA-Logger/releases)**. Double-click either `.exe` to pick one or more `.csv` logs from a file dialog, drag-and-drop `.csv` files onto it in File Explorer, or run it from Command Prompt / PowerShell with the options shown in Sections 3–4. *(Because the binaries are unsigned, Windows SmartScreen may show a warning on first run — click **More info → Run anyway**.)*
 * **Python scripts (Windows / macOS / Linux):** download **`G30-G31-IHKA-Logger-python-tools-X.Y.Z.zip`** (or clone the repo) and install `pip install -r requirements.txt`.
 
 ---
@@ -134,7 +134,7 @@ python python_tools/plot_ihka_log.py ihka_log_20261118_163718.csv ihka_log_20261
 
 | Argument / Option | Default | Meaning |
 |---|---|---|
-| `csv_files` | *(required)* | One or more CSV logs exported from the app. Multiple files are joined chronologically along one timeline (gaps ≤ 10 min keep true spacing; longer gaps collapse with a `(+Xm)` boundary marker). |
+| `csv_files` | *(dialog if omitted)* | One or more CSV logs exported from the app. If omitted, opens a native multi-file selection dialog. Multiple files are joined chronologically along one timeline (gaps ≤ 10 min keep true spacing; longer gaps collapse with a `(+Xm)` boundary marker). |
 | `--save PATH` | — | Also save the figure formatted for A4 (`297×210 mm` landscape by default, 300 DPI) as PNG/PDF. |
 | `--portrait` | off | Switch from the default landscape layout to portrait (`210×297 mm` when used with `--save`). |
 | `--spike-rate R` | `2.5` | Evaporator dT/dt threshold (°C/s) for marking sensor glitches. |
@@ -165,7 +165,7 @@ python python_tools/plot_ihka_map.py \
 
 | Argument / Option | Default | Meaning |
 |---|---|---|
-| `csv_files` | *(required)* | One or more CSV logs containing GPS columns (multiple files are overlaid on the map and joined chronologically on the graph with vertical separation lines). |
+| `csv_files` | *(dialog if omitted)* | One or more CSV logs containing GPS columns. If omitted, opens a native multi-file selection dialog and opens the generated HTML map directly in your default browser (without starting a server). Multiple files are overlaid on the map and joined chronologically on the graph with vertical separation lines. |
 | `--metric KEY` | `cabin_c` | Initial metric in HTML and rendered metric in static PNG. Run `--list-metrics` to see all 61 keys (every logged CSV measurement + derived metrics like `cabin_err_c`, `dew_point_c`, and `ws_dew_margin_c`). |
 | `--html PATH` / `--no-html` | `<csv>_map.html` | Output path for the standalone interactive HTML map, or skip HTML generation. |
 | `--png PATH` | — | Export a static high-res PNG map over cached OpenStreetMap Web Mercator tiles. |
@@ -178,8 +178,8 @@ python python_tools/plot_ihka_map.py \
 **Building the Windows standalone executables locally (optional):**
 ```powershell
 pip install -r python_tools/requirements.txt pyinstaller
-pyinstaller --onefile --console --name plot_ihka_log --hidden-import matplotlib.backends.backend_tkagg python_tools/plot_ihka_log.py
-pyinstaller --onefile --console --name plot_ihka_map --hidden-import matplotlib.backends.backend_agg python_tools/plot_ihka_map.py
+pyinstaller --onefile --console --name plot_ihka_log --hidden-import matplotlib.backends.backend_tkagg --hidden-import tkinter --hidden-import tkinter.filedialog python_tools/plot_ihka_log.py
+pyinstaller --onefile --console --name plot_ihka_map --hidden-import matplotlib.backends.backend_agg --hidden-import tkinter --hidden-import tkinter.filedialog python_tools/plot_ihka_map.py
 ```
 
 ---

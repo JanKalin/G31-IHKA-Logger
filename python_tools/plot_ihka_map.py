@@ -2746,6 +2746,43 @@ def serve_interactive_html(html_text: str, html_name: str, open_browser: bool = 
 # Main CLI entry point
 # ---------------------------------------------------------------------------
 
+def pick_csv_files_dialog(title: str) -> Optional[List[Path]]:
+    """Open a native multi-file dialog for IHKA CSV logs.
+    Returns selected Paths (empty if cancelled), or None if no GUI toolkit is available.
+    """
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except Exception:
+        return None
+
+    try:
+        root = tk.Tk()
+    except Exception:
+        return None
+
+    root.withdraw()
+    try:
+        root.attributes("-topmost", True)
+    except Exception:
+        pass
+    try:
+        selected = filedialog.askopenfilenames(
+            parent=root,
+            title=title,
+            filetypes=[
+                ("IHKA CSV logs", "*.csv"),
+                ("All files", "*.*"),
+            ],
+        )
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+    return [Path(p) for p in selected if p]
+
+
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -2758,7 +2795,7 @@ def main() -> None:
     parser.add_argument(
         "csv_files",
         nargs="*",
-        help="One or more IHKA CSV logs containing gps_lat/gps_lon columns (multi-drive overlay supported).",
+        help="One or more IHKA CSV logs containing gps_lat/gps_lon columns (if omitted, opens a file selection dialog).",
     )
     parser.add_argument(
         "--metric",
@@ -2833,10 +2870,19 @@ def main() -> None:
             print(f"  {m.key:<20s}  {m.label} ({m.unit}){rear}")
         return
 
-    if not args.csv_files:
-        parser.error("at least one CSV logfile is required")
+    picked_via_dialog = False
+    if args.csv_files:
+        csv_paths = [Path(p) for p in args.csv_files]
+    else:
+        picked = pick_csv_files_dialog("Select IHKA GPS CSV Log File(s)")
+        if picked is None:
+            parser.error("at least one CSV logfile is required")
+        if not picked:
+            print("[*] No CSV files selected.", file=sys.stderr)
+            return
+        csv_paths = picked
+        picked_via_dialog = True
 
-    csv_paths = [Path(p) for p in args.csv_files]
     for p in csv_paths:
         if not p.exists():
             print(f"[!] File not found: {p}", file=sys.stderr)
@@ -2879,7 +2925,8 @@ def main() -> None:
         else:
             suffix = f"_plus{len(drives) - 1}_map.html" if len(drives) > 1 else "_map.html"
             html_path = csv_paths[0].with_name(csv_paths[0].stem + suffix)
-        quoted_args = [f'"{a}"' if any(ch in a for ch in " \t") else a for a in args.csv_files]
+        raw_arg_strs = args.csv_files if not picked_via_dialog else [str(p) for p in csv_paths]
+        quoted_args = [f'"{a}"' if any(ch in a for ch in " \t") else a for a in raw_arg_strs]
         if getattr(sys, "frozen", False):
             exe_ref = Path(sys.executable).name
             if any(ch in exe_ref for ch in " \t"):
@@ -2902,8 +2949,11 @@ def main() -> None:
             dpi=args.dpi,
         )
 
-    if html_text is not None and html_path is not None and (args.open or args.serve):
-        serve_interactive_html(html_text, html_path.name, open_browser=args.open)
+    if html_text is not None and html_path is not None:
+        if args.open or args.serve:
+            serve_interactive_html(html_text, html_path.name, open_browser=args.open)
+        elif picked_via_dialog:
+            webbrowser.open(html_path.resolve().as_uri())
 
 
 if __name__ == "__main__":

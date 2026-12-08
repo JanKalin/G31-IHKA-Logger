@@ -85,10 +85,12 @@ jobs:
         run: |
           pyinstaller --onefile --console --name plot_ihka_log `
             --hidden-import matplotlib.backends.backend_tkagg `
+            --hidden-import tkinter --hidden-import tkinter.filedialog `
             python_tools/plot_ihka_log.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pyinstaller --onefile --console --name plot_ihka_map `
             --hidden-import matplotlib.backends.backend_agg `
+            --hidden-import tkinter --hidden-import tkinter.filedialog `
             python_tools/plot_ihka_map.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

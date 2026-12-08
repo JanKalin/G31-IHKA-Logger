@@ -170,6 +170,43 @@ def calc_dewpoint(temp_c: np.ndarray, rh_pct: np.ndarray) -> np.ndarray:
     return out
 
 
+def pick_csv_files_dialog(title: str) -> Optional[List[Path]]:
+    """Open a native multi-file dialog for IHKA CSV logs.
+    Returns selected Paths (empty if cancelled), or None if no GUI toolkit is available.
+    """
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except Exception:
+        return None
+
+    try:
+        root = tk.Tk()
+    except Exception:
+        return None
+
+    root.withdraw()
+    try:
+        root.attributes("-topmost", True)
+    except Exception:
+        pass
+    try:
+        selected = filedialog.askopenfilenames(
+            parent=root,
+            title=title,
+            filetypes=[
+                ("IHKA CSV logs", "*.csv"),
+                ("All files", "*.*"),
+            ],
+        )
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+    return [Path(p) for p in selected if p]
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -181,15 +218,25 @@ def main():
     )
     parser.add_argument(
         "csv_files",
-        nargs="+",
-        help="Path(s) to ihka_log_YYYYMMDD_HHMMSS.csv (multiple files are joined into one continuous timeline)",
+        nargs="*",
+        help="Path(s) to ihka_log_YYYYMMDD_HHMMSS.csv (if omitted, opens a file selection dialog; multiple files are joined chronologically)",
     )
     parser.add_argument("--spike-rate", type=float, default=2.5, help="Evap dT/dt spike alert threshold (°C/s)")
     parser.add_argument("--save", help="Optional PNG/PDF file path to export A4-formatted figure (landscape by default)")
     parser.add_argument("--portrait", action="store_true", help="Use portrait orientation instead of default landscape")
     args = parser.parse_args()
 
-    csv_paths = [Path(p) for p in args.csv_files]
+    if args.csv_files:
+        csv_paths = [Path(p) for p in args.csv_files]
+    else:
+        picked = pick_csv_files_dialog("Select IHKA CSV Log File(s)")
+        if picked is None:
+            parser.error("at least one CSV logfile is required")
+        if not picked:
+            print("[*] No CSV files selected.", file=sys.stderr)
+            return
+        csv_paths = picked
+
     for p in csv_paths:
         if not p.exists():
             print(f"[!] File not found: {p}", file=sys.stderr)
