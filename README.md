@@ -111,18 +111,57 @@ Install dependencies once on your PC:
 pip install -r python_tools/requirements.txt
 ```
 
-Run the 5-panel diagnostic plotter on any exported CSV log:
+Run the 5-panel diagnostic plotter on one or more exported CSV logs (multiple logs are sorted chronologically and joined onto one continuous timeline with dashed file-boundary markers):
 ```bash
-python python_tools/plot_ihka_log.py --csv ihka_log_YYYYMMDD_HHMMSS.csv --save ihka_analysis.png
+python python_tools/plot_ihka_log.py ihka_log_YYYYMMDD_HHMMSS.csv --save ihka_analysis.png
 ```
 
-| Option | Default | Meaning |
+Join multiple consecutive logs onto one wide landscape plot:
+```bash
+python python_tools/plot_ihka_log.py ihka_log_20261118_163718.csv ihka_log_20261118_164532.csv --save joined_drive.png
+```
+
+| Argument / Option | Default | Meaning |
 |---|---|---|
-| `--csv PATH` | *(required)* | CSV log exported from the app. |
-| `--save PATH` | — | Also save the figure as PNG/PDF. |
+| `csv_files` | *(required)* | One or more CSV logs exported from the app. Multiple files are joined chronologically along one timeline (gaps ≤ 10 min keep true spacing; longer gaps collapse with a `(+Xm)` boundary marker). |
+| `--save PATH` | — | Also save the figure formatted for A4 (`297×210 mm` landscape by default, 300 DPI) as PNG/PDF. |
+| `--portrait` | off | Switch from the default landscape layout to portrait (`210×297 mm` when used with `--save`). |
 | `--spike-rate R` | `2.5` | Evaporator dT/dt threshold (°C/s) for marking sensor glitches. |
 
-The plotter detects 2-zone vs 4-zone from the data: logs from 2-zone cars have empty rear-duct columns, which are simply not plotted, and the titles show the detected zone count.
+The 5 synchronized panels show: (1) Coolant, Ambient, Windshield Glass/Dew Point/RH, Defrost Flap, A/C Pressure & 12V Bus; (2) Evaporator, Cabin Sensor & Target Setpoint; (3) 2- or 4-Zone Duct Temperatures & PTC PCB Temp; (4) PTC Duty, Blower %, Stratification & Modes; (5) Front & Rear Interior Distribution/Blend Flap Positions. The plotter auto-detects 2-zone vs 4-zone from the data and omits empty rear-duct columns.
+
+---
+
+## 4. GPS Map-Based Plotter (`python_tools/plot_ihka_map.py`)
+
+For logs recorded with **v1.1.0+** and Location permission granted, `plot_ihka_map.py` renders both a **standalone interactive HTML map** (Leaflet over OpenStreetMap / Esri Satellite + resizable synchronized multi-dataset telemetry graph where any plotted dataset can be selected as the map route color metric) and an optional **static high-resolution PNG map** — with **multi-drive overlay** and no extra Python dependencies beyond `requirements.txt`.
+
+**Single drive (interactive HTML + open in browser):**
+```bash
+python python_tools/plot_ihka_map.py ihka_log_YYYYMMDD_HHMMSS.csv --open
+```
+
+**Multi-drive overlay (interactive HTML + forum-ready static PNG):**
+```bash
+python python_tools/plot_ihka_map.py \
+  ihka_log_20261208_080000.csv ihka_log_20261209_080500.csv \
+  --metric evap_c \
+  --png commute_evap_map.png \
+  --offset-m 15 \
+  --open
+```
+
+| Argument / Option | Default | Meaning |
+|---|---|---|
+| `csv_files` | *(required)* | One or more CSV logs containing GPS columns (multiple files are overlaid on the map and joined chronologically on the graph with vertical separation lines). |
+| `--metric KEY` | `cabin_c` | Initial metric in HTML and rendered metric in static PNG. Run `--list-metrics` to see all 61 keys (every logged CSV measurement + derived metrics like `cabin_err_c`, `dew_point_c`, and `ws_dew_margin_c`). |
+| `--html PATH` / `--no-html` | `<csv>_map.html` | Output path for the standalone interactive HTML map, or skip HTML generation. |
+| `--png PATH` | — | Export a static high-res PNG map over cached OpenStreetMap Web Mercator tiles. |
+| `--basemap STYLE` | `osm` | Static PNG basemap: `osm` (OpenStreetMap, policy-compliant local caching) or `none` (offline grid). HTML defaults to Esri Satellite and includes an OpenStreetMap switcher (use `--open` for local cached OSM tiles). |
+| `--offset-m M` | `0` | Lateral lane offset in meters between overlaid drives in static PNG (HTML also has a live slider). |
+| `--max-accuracy M` | `60` | Ignore GPS fixes with horizontal accuracy worse than `M` meters (`0` disables filtering). |
+| `--open` | off | Serve the generated map on `http://127.0.0.1` with an OSM-policy-compliant local tile cache and open it in your browser (press `Ctrl+C` to stop). |
+| `--serve` | off | Same as `--open` without auto-launching the browser. |
 
 ---
 

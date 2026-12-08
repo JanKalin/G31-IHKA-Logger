@@ -47,9 +47,21 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "$APK"
           echo "APK=$APK" >> "$GITHUB_ENV"
 
+      - name: Package Python plotting tools
+        run: |
+          VERSION_NAME="${GITHUB_REF_NAME#v}"
+          TOOLS_ZIP="G30-G31-IHKA-Logger-python-tools-${VERSION_NAME}.zip"
+          zip -j "$TOOLS_ZIP" \
+            python_tools/plot_ihka_log.py \
+            python_tools/plot_ihka_map.py \
+            python_tools/requirements.txt
+          echo "TOOLS_ZIP=$TOOLS_ZIP" >> "$GITHUB_ENV"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ env.APK }}
+          files: |
+            ${{ env.APK }}
+            ${{ env.TOOLS_ZIP }}
           generate_release_notes: true
           fail_on_unmatched_files: true
