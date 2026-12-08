@@ -14,7 +14,7 @@ Where each dashboard tile of the [G30/G31 IHKA Logger](README.md) gets its data.
 |---|---|---|---|---|
 | **`12V Bus`** | OBDLink CX `ATRV` (OBD pin 16 ADC) | — | — | Direct reading, `0.01V` resolution |
 | **`Evap`** | `DID 0xD8D7` | `0` | `STAT_TEMP_VERDAMPFER_WERT` | `raw / 5.0 - 10.0` (°C) |
-| **`Cabin`** | `DID 0xD8D7` | `10` | `STAT_TEMP_INNENRAUM_UNGEDAEMPFT_WERT` | `int8` (°C) |
+| **`Cabin`** | `DID 0xD8D7` | `10` | `STAT_TEMP_INNENRAUM_UNGEDAEMPFT_WERT` (`0x6740` unventilated faceplate NTC) | `int8` (`1.0 * raw + 0.0` °C; `0x80` = invalid) |
 | **`Glass/RH`** | `DID 0xD8D9` | `3` (glass) & `2` (RH) | `STAT_BUS_IN_RLBS_TEMP_FRONTSCHEIBE_WERT` & `…_LUFTFEUCHTIGKEIT` | Glass: `raw / 2.0 - 40.0` (°C)<br>RH: `raw / 2.0` (%) |
 | **`Coolant`** | `DID 0xD8D9` | `8..9` | `STAT_BUS_IN_KUEHLMITTEL_MOTOR_TEMP_WERT` | `int16_be` (°C) |
 

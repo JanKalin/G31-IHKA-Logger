@@ -20,7 +20,7 @@ Custom Android (Kotlin / Jetpack Compose) + Python diagnostic suite for **BMW G3
 2. **Wake the Vehicle:**
    * **Driving Log:** Start the engine normally.
    * **Engine-Off Diagnostic Mode (for static inspection or Flap Calibration):** With your foot **OFF** the brake pedal, press the **Start/Stop button 3 times rapidly** until the instrument cluster displays *"Diagnostic mode active"*.
-3. **Connect:** Open **IHKA Logger** on your Android phone and tap **`Connect CX`**. Grant Bluetooth permissions if prompted. The status line will show `Connected (MTU ...)` and print the initial live snapshot in the bottom console.
+3. **Connect:** Open **IHKA Logger** on your Android phone and tap **`Connect CX`**. Grant Bluetooth permissions (and optional Location permission if you want 1 Hz GPS coordinates logged alongside climate data). The status line will show `Connected (MTU ...)` and print the initial live snapshot in the bottom console.
 4. **Check the zone count:** The title shows **`2-zone`** or **`4-zone`**, auto-detected from the first few readings (see [Header & Zone Selector](#header--zone-selector)). If it is wrong for your car, pick the correct one from the zone button in the header — the choice is remembered.
 5. **Record 1 Hz Telemetry:** Tap **`START 1Hz LOG`**.
    * Whenever you feel an uncommanded wave of hot air (footwells or windshield), tap **`MARK HOT BLAST`**.
@@ -37,7 +37,7 @@ The Android dashboard is organized into a header, **4 rows of live metric tiles*
 ### Header & Zone Selector
 
 * **Title — `G30/G31 IHKA 2-zone Logger` / `4-zone Logger`:** the zone count currently in effect.
-* **Status line:** Bluetooth connection state and the number of CSV rows recorded in the current log.
+* **Status line:** Bluetooth connection state, CSV rows recorded in the current log, and GPS status (`GPS ±Xm`, `GPS…`, `GPS ready`, or `GPS off`).
 * **Zone button (`Auto: 4Z`, `Auto: 2Z`, `Auto: ?`, `2Z`, `4Z`):** opens a menu with **Auto-detect**, **2-Zone** and **4-Zone**. The selection is saved and survives app restarts.
   * **Auto-detect** uses the rear duct sensor bytes `6..9` of `DID 0xD8D7`. The `ihka_g11.prg` variant is shared by 2-zone and 4-zone modules and always returns the full array, but on a 2-zone car those unpopulated channels read `0x80` or `0x00`. Any valid rear reading locks in **4-zone** for the session; **2-zone** is chosen only after 3 consecutive samples with all four rear bytes unpopulated (a real 4-zone duct at exactly 0°C also reads `0x00`). Until a decision is made the app assumes 4-zone (`Auto: ?`). The detection result is printed in the console.
   * **2-Zone / 4-Zone** override auto-detection, for the rare case where it guesses wrong.
@@ -49,7 +49,7 @@ The Android dashboard is organized into a header, **4 rows of live metric tiles*
 |---|---|---|---|
 | **`12V Bus`** | `14.48V` | **Vehicle 12V electrical bus voltage.**<br>• Engine running: **14.2V – 14.8V** (may dip to ~12.8V during coasting/smart-alternator decoupling).<br>• Engine off (Diagnostic Mode): **12.2V – 12.7V**. | If voltage sags below ~12.0V while running, BMW Power Management (`IBS`) may load-shed electric heaters/blowers. |
 | **`Evap`** | `2.4°C` | **A/C Evaporator Core fin temperature** (upstream of heater core).<br>• Normal with A/C ON: **+2.0°C to +4.5°C**. | If `Evap` drops below **+1.0°C / 0.0°C** (readings as low as `-0.4°C` have been logged), IHKA triggers an emergency anti-icing compressor cut-out, causing sudden warm/humid air waves! |
-| **`Cabin`** | `21°C` | **Undamped interior cabin thermistor** behind the tiny intake grille on the front climate faceplate.<br>• Should track actual cockpit temperature within 1–2°C. | If `Cabin` stays frozen at a low value (e.g., `17°C`) or lags far behind true cabin warmth due to dust/aspirator fan stall, IHKA will continuously roast all 4 footwells! |
+| **`Cabin`** | `21°C` | **Undamped, unventilated interior cabin thermistor** (`0x6740 Unbelüfteter Innenraumtemperaturfühler 1`) on the front climate faceplate (no aspirator fan on `IHKA_G11`).<br>• Should track actual cockpit temperature within 1–2°C. | If `Cabin` stays frozen at a low value (e.g., `17°C`) or lags far behind true cabin warmth due to faceplate thermal lag or sensor drift, IHKA will continuously roast all 4 footwells! |
 | **`Glass/RH`** | `11°/64%` | **Inner windshield glass temperature (°C) and local relative humidity (%)** measured by the mirror-base condensation sensor (`RLBS`). | When glass temp drops within ~1–2°C of the local dew point (high RH% in 0°C weather), IHKA silently overrides `AUTO` mode and blasts 30°C air up the windshield defrost duct (*Beschlagschutz*). |
 | **`Coolant`** | `88°C` | **Engine coolant temperature** received by IHKA over the CAN bus (logged as `b58_coolant_c`, but valid for any engine).<br>• Warmed-up B58: **85°C – 108°C**.<br>• Below 30°C on cold start, `AUTO` suppresses main blower speed to avoid cold drafts. | — |
 
@@ -93,7 +93,7 @@ All outlet duct temperatures (8 on a 4-zone car, 4 on a 2-zone car) are read in 
 
 ### Action Buttons Explained
 
-* **`START 1Hz LOG` / `STOP LOG`:** Starts/stops writing all **57 telemetry columns** at 1 sample per second to `/Android/data/si.kalin.ihkalogger/files/ihka_log_YYYYMMDD_HHMMSS.csv` (logs from older app versions are named `g31_ihka_4zone_YYYYMMDD_HHMMSS.csv`; both appear in the share list). Unavailable values — e.g. the rear duct columns on a 2-zone car, or routines the module did not answer — are written as **empty cells**.
+* **`START 1Hz LOG` / `STOP LOG`:** Starts/stops writing all **63 telemetry columns** (57 IHKA/12V signals + 6 optional GPS columns: `gps_lat`, `gps_lon`, `gps_alt_m`, `gps_speed_kmh`, `gps_bearing_deg`, `gps_accuracy_m`) at 1 sample per second to `/Android/data/si.kalin.ihkalogger/files/ihka_log_YYYYMMDD_HHMMSS.csv` (logs from older app versions are named `g31_ihka_4zone_YYYYMMDD_HHMMSS.csv`; both appear in the share list). While logging, an Android Foreground Service keeps BLE and GPS active when switching to Maps or locking the screen, and automatically reconnects to the OBDLink CX without splitting the CSV if a transient BLE drop occurs. Unavailable values — e.g. rear ducts on a 2-zone car, denied/unfixed GPS, or routines the module did not answer — are written as **empty cells**.
 * **`CALIB FLAPS` (`UDS 31 01 A1 24`):**
   * **What it does:** Runs BMW's factory **"Flap Motor End-Stop Calibration"** (`KLAPPENMOTOR_KALIBRIERLAUF`) without ProTool or ISTA+: `31 01 A1 24` followed by `31 03 A1 24` status polling, sweeping all LIN stepper motors between 0% and 100%.
   * **When to use it:** Only if you ever replace a stepper motor, unplug the climate housing, or suspect a flap has lost its 0%/100% mechanical end-stops. A confirmation dialog appears before the routine starts. *(Run with ignition in **Diagnostic Mode, engine OFF**; disabled while logging.)*

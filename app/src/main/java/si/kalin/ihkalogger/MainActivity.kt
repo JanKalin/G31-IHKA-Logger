@@ -5,6 +5,8 @@ import android.app.Application
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -35,6 +37,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -44,24 +47,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
-import java.util.concurrent.atomic.AtomicReference
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 data class IhkaSnapshot(
     val batteryV: Float = Float.NaN,
-    // DID 0xD8D7: duct/cabin temperatures (rear ducts only populated on 4-zone cars)
+    // DID 0xD8D7: duct/cabin temperatures (-999 = not yet read or 0x80 "no sensor / invalid")
     val evapC: Float = Float.NaN,
-    val cabinC: Int = 0,
-    val ventFrontL: Int = 0,
-    val ventFrontR: Int = 0,
-    val footFrontL: Int = 0,
-    val footFrontR: Int = 0,
-    val ventRearL: Int = 0,
-    val ventRearR: Int = 0,
-    val footRearL: Int = 0,
-    val footRearR: Int = 0,
+    val cabinC: Int = -999,
+    val ventFrontL: Int = -999,
+    val ventFrontR: Int = -999,
+    val footFrontL: Int = -999,
+    val footFrontR: Int = -999,
+    val ventRearL: Int = -999,
+    val ventRearR: Int = -999,
+    val footRearL: Int = -999,
+    val footRearR: Int = -999,
     // DID 0xD8D9: Bus-In Signals
     val outsideC: Float = Float.NaN,
     val windshieldC: Float = Float.NaN,
@@ -138,6 +141,7 @@ data class UiState(
     /** Result of auto-detection from the rear duct bytes of 0xD8D7; null until decided. */
     val detectedZones: Int? = null,
     val connStatus: String = "Disconnected",
+    val gpsStatus: String = "GPS off",
     val isBusy: Boolean = false,
     val isLogging: Boolean = false,
     val sampleCount: Int = 0,
@@ -158,6 +162,7 @@ data class UiState(
 class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private val ble = ObdLinkBleManager(app.applicationContext)
+    private val gps = GpsTracker(app.applicationContext)
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui
 
@@ -174,13 +179,40 @@ class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
     init {
         val saved = settingsPrefs.getString(KEY_ZONE_MODE, null)
         val mode = ZoneMode.entries.firstOrNull { it.name == saved } ?: ZoneMode.AUTO
-        _ui.update { it.copy(zoneMode = mode) }
+        _ui.update {
+            it.copy(
+                zoneMode = mode,
+                gpsStatus = if (gps.hasLocationPermission()) "GPS ready" else "GPS off"
+            )
+        }
 
         viewModelScope.launch {
             ble.connectionState.collect { st ->
                 _ui.update { it.copy(connStatus = st) }
             }
         }
+    }
+
+    fun onPermissionsUpdated() {
+        val hasLoc = gps.hasLocationPermission()
+        if (_ui.value.isLogging && hasLoc && !gps.isTracking) {
+            gps.start()
+        }
+        _ui.update { cur ->
+            val tag = when {
+                !hasLoc -> "GPS off"
+                cur.isLogging -> formatGpsTag(gps.currentFix())
+                else -> "GPS ready"
+            }
+            cur.copy(gpsStatus = tag)
+        }
+    }
+
+    private fun formatGpsTag(fix: GpsFix?): String = when {
+        !gps.hasLocationPermission() -> "GPS off"
+        fix != null -> fix.accuracyM?.let { "GPS ±${it.toInt()}m" } ?: "GPS lock"
+        gps.isTracking -> "GPS…"
+        else -> "GPS ready"
     }
 
     fun setZoneMode(mode: ZoneMode) {
@@ -221,6 +253,7 @@ class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun connectAdapter() {
         if (_ui.value.isBusy || _ui.value.isLogging) return
+        onPermissionsUpdated()
         activeJob = viewModelScope.launch(Dispatchers.IO) {
             _ui.update { it.copy(isBusy = true) }
             try {
@@ -232,13 +265,16 @@ class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
                     _ui.update { it.copy(snap = snap) }
                     val vStr = if (snap.batteryV.isNaN()) "--" else "%.2fV".format(Locale.US, snap.batteryV)
                     val ptcStr = if (snap.ptcDutyPct.isNaN()) "--" else "%.0f%%".format(Locale.US, snap.ptcDutyPct)
+                    val cabStr = if (snap.cabinC == -999) "--" else "${snap.cabinC}°C"
                     appendLog(
-                        "[+] IHKA_G11 Live -> 12V=$vStr, Mode=${snap.ventStateSummary()}, " +
+                        "[+] IHKA_G11 Live -> 12V=$vStr, Cabin=$cabStr, Mode=${snap.ventStateSummary()}, " +
                         "PTC=$ptcStr, Evap=${"%.1f".format(Locale.US, snap.evapC)}°C"
                     )
                 } else {
                     appendLog("[!] No reply on 0xD8D7. Tap Start 3x for Diagnostic Mode!")
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 appendLog("[!] Connect error: ${e.message}")
             } finally {
@@ -250,16 +286,16 @@ class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
     private suspend fun pollOnce(): IhkaSnapshot? {
         val battV = ble.readBatteryVoltage()
 
-        // 1. DID 0xD8D7: duct/cabin temperatures (rear ducts only populated on 4-zone cars)
+        // 1. DID 0xD8D7 (RES_0xD8D7_D in ihka_g11.prg): 3-byte header (62 D8 D7) + 16 sensor bytes = 19 bytes.
         val rD7 = ble.bmwUdsRequest("22D8D7") ?: return null
-        if (rD7.size < 14 || (rD7[0].toInt() and 0xFF) != 0x62) return null
+        if (rD7.size < 19 || (rD7[0].toInt() and 0xFF) != 0x62) return null
         val d7 = rD7.copyOfRange(3, rD7.size)
 
         val evapC = (d7[0].toInt() and 0xFF) / 5.0f - 10.0f
-        val ventFL = d7[1].toInt()
-        val ventFR = d7[2].toInt()
-        val footFL = d7[3].toInt()
-        val footFR = d7[4].toInt()
+        val ventFL = parseSensorTemp(d7[1])
+        val ventFR = parseSensorTemp(d7[2])
+        val footFL = parseSensorTemp(d7[3])
+        val footFR = parseSensorTemp(d7[4])
         // Bytes 6..9 are the rear duct sensors; on a 2-zone car they read 0x80 or 0x00.
         updateZoneDetection((6..9).map { d7[it].toInt() and 0xFF })
         val hasRear = _ui.value.zones == 4
@@ -267,7 +303,8 @@ class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
         val ventRR = if (hasRear) parseSensorTemp(d7[7]) else -999
         val footRL = if (hasRear) parseSensorTemp(d7[8]) else -999
         val footRR = if (hasRear) parseSensorTemp(d7[9]) else -999
-        val cabinC = d7[10].toInt()
+        // Byte 10 = STAT_TEMP_INNENRAUM_UNGEDAEMPFT_WERT: signed char, 1.0 * raw + 0.0 °C (0x80 = invalid)
+        val cabinC = parseSensorTemp(d7[10])
 
         // 2. DID 0xD8D9: Outside Temp, Windshield RLBS Temp & RH, AC Pressure, Engine Coolant
         var outsideC = Float.NaN
@@ -447,6 +484,8 @@ class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
     fun parseSensorTemp(rawByte: Byte): Int =
         if ((rawByte.toInt() and 0xFF) == 0x80) -999 else rawByte.toInt()
 
+    fun hasLocationPermission(): Boolean = gps.hasLocationPermission()
+
     fun startLogging() {
         if (!ble.isConnected || _ui.value.isLogging) {
             appendLog("[!] Connect to OBDLink CX first.")
@@ -455,14 +494,25 @@ class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
         val csvFile = File(app.getExternalFilesDir(null), "ihka_log_$stamp.csv")
 
+        val gpsEnabled = gps.start()
+        IhkaLoggingService.start(
+            app.applicationContext,
+            "Recording 1 Hz IHKA${if (gpsEnabled) " + GPS" else ""} -> ${csvFile.name}"
+        )
+
         activeJob = viewModelScope.launch(Dispatchers.IO) {
             _ui.update {
                 it.copy(
-                    isLogging = true, sampleCount = 0,
-                    sparkEvap = emptyList(), sparkFootL = emptyList(), sparkWindshield = emptyList()
+                    isLogging = true,
+                    sampleCount = 0,
+                    gpsStatus = formatGpsTag(gps.currentFix()),
+                    sparkEvap = emptyList(),
+                    sparkFootL = emptyList(),
+                    sparkWindshield = emptyList()
                 )
             }
-            appendLog("[*] Logging 1 Hz ${_ui.value.zones}-Zone telemetry + PTC + Flaps -> ${csvFile.name}")
+            val gpsNote = if (gpsEnabled) "+ GPS" else "(GPS permission off)"
+            appendLog("[*] Logging 1 Hz ${_ui.value.zones}-Zone telemetry + PTC + Flaps $gpsNote -> ${csvFile.name}")
 
             val headers = listOf(
                 "timestamp", "elapsed_s", "event_marker", "battery_v",
@@ -483,10 +533,16 @@ class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
                 "flap_foot_l_pct", "flap_foot_r_pct",
                 "flap_rear_dist_l_pct", "flap_rear_dist_r_pct",
                 "flap_mix_l_pct", "flap_mix_r_pct",
-                "flap_rear_mix_l_pct", "flap_rear_mix_r_pct"
+                "flap_rear_mix_l_pct", "flap_rear_mix_r_pct",
+                // GPS Coordinates & Kinematics (empty when permission denied or no satellite fix)
+                "gps_lat", "gps_lon", "gps_alt_m",
+                "gps_speed_kmh", "gps_bearing_deg", "gps_accuracy_m"
             )
 
             val t0 = System.nanoTime()
+            var lastNotifUpdateNs = 0L
+            var consecutiveFailures = 0
+
             try {
                 csvFile.bufferedWriter().use { writer ->
                     writer.write(headers.joinToString(",") + "\n")
@@ -498,17 +554,29 @@ class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
                         val elapsed = (tLoop - t0) / 1_000_000_000.0
                         val marker = pendingMarker.get()
 
-                        val s = pollOnce()
+                        val s = try {
+                            if (!ble.isConnected) null else pollOnce()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            appendLog("[!] BLE poll error: ${e.message}")
+                            null
+                        }
+
                         if (s != null) {
+                            consecutiveFailures = 0
+                            val fix = gps.currentFix()
+                            val gpsTag = formatGpsTag(fix)
+
                             val row = listOf(
                                 LocalDateTime.now().toString(),
                                 "%.2f".format(Locale.US, elapsed),
                                 marker,
                                 if (s.batteryV.isNaN()) "" else "%.2f".format(Locale.US, s.batteryV),
                                 "%.2f".format(Locale.US, s.evapC),
-                                s.cabinC.toString(),
-                                s.ventFrontL.toString(), s.ventFrontR.toString(),
-                                s.footFrontL.toString(), s.footFrontR.toString(),
+                                fmtTemp(s.cabinC),
+                                fmtTemp(s.ventFrontL), fmtTemp(s.ventFrontR),
+                                fmtTemp(s.footFrontL), fmtTemp(s.footFrontR),
                                 fmtTemp(s.ventRearL), fmtTemp(s.ventRearR),
                                 fmtTemp(s.footRearL), fmtTemp(s.footRearR),
                                 if (s.outsideC.isNaN()) "" else "%.1f".format(Locale.US, s.outsideC),
@@ -536,7 +604,14 @@ class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
                                 fmtInt(s.flapFootL), fmtInt(s.flapFootR),
                                 fmtInt(s.flapRearDistL), fmtInt(s.flapRearDistR),
                                 fmtInt(s.flapMixL), fmtInt(s.flapMixR),
-                                fmtInt(s.flapRearMixL), fmtInt(s.flapRearMixR)
+                                fmtInt(s.flapRearMixL), fmtInt(s.flapRearMixR),
+                                // GPS Coordinates & Kinematics
+                                fix?.let { "%.6f".format(Locale.US, it.lat) } ?: "",
+                                fix?.let { "%.6f".format(Locale.US, it.lon) } ?: "",
+                                fix?.altM?.let { "%.1f".format(Locale.US, it) } ?: "",
+                                fix?.speedKmh?.let { "%.1f".format(Locale.US, it) } ?: "",
+                                fix?.bearingDeg?.let { "%.1f".format(Locale.US, it) } ?: "",
+                                fix?.accuracyM?.let { "%.1f".format(Locale.US, it) } ?: ""
                             )
                             writer.write(row.joinToString(",") + "\n")
                             writer.flush()
@@ -548,13 +623,54 @@ class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
                             _ui.update { cur ->
                                 cur.copy(
                                     sampleCount = count,
+                                    gpsStatus = gpsTag,
                                     snap = s,
                                     sparkEvap = (cur.sparkEvap + s.evapC).takeLast(120),
-                                    sparkFootL = (cur.sparkFootL + s.footFrontL.toFloat()).takeLast(120),
+                                    sparkFootL = if (s.footFrontL != -999) (cur.sparkFootL + s.footFrontL.toFloat()).takeLast(120) else cur.sparkFootL,
                                     sparkWindshield = if (!s.windshieldC.isNaN()) (cur.sparkWindshield + s.windshieldC).takeLast(120) else cur.sparkWindshield
                                 )
                             }
+
+                            if (tLoop - lastNotifUpdateNs >= 5_000_000_000L) {
+                                lastNotifUpdateNs = tLoop
+                                val cabTxt = if (s.cabinC == -999) "--" else "${s.cabinC}°C"
+                                IhkaLoggingService.updateNotification(
+                                    app.applicationContext,
+                                    "Rows: $count · Cabin $cabTxt · Evap ${"%.1f".format(Locale.US, s.evapC)}°C · $gpsTag"
+                                )
+                            }
+                        } else {
+                            consecutiveFailures++
+                            _ui.update { it.copy(gpsStatus = formatGpsTag(gps.currentFix())) }
+
+                            // Auto-recover from mid-ride BLE supervision timeouts / GATT drops without closing the CSV!
+                            if (!ble.isConnected || consecutiveFailures >= 4) {
+                                val reason = if (!ble.isConnected) "GATT ${ble.lastDisconnectStatus}" else "$consecutiveFailures empty polls"
+                                appendLog("[!] BLE link interrupted ($reason) — auto-reconnecting…")
+                                IhkaLoggingService.updateNotification(
+                                    app.applicationContext,
+                                    "BLE link lost ($reason) — auto-reconnecting… (Rows: $count)"
+                                )
+                                var attempt = 0
+                                while (isActive) {
+                                    attempt++
+                                    val reconnectedStn = try {
+                                        ble.reconnectAndInit()
+                                    } catch (ce: CancellationException) {
+                                        throw ce
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                    if (reconnectedStn != null) {
+                                        consecutiveFailures = 0
+                                        appendLog("[+] BLE recovered on attempt #$attempt ($reconnectedStn) — continuing ${csvFile.name}")
+                                        break
+                                    }
+                                    delay(minOf(4000L, 1500L * attempt))
+                                }
+                            }
                         }
+
                         val rem = 1000L - (System.nanoTime() - tLoop) / 1_000_000L
                         if (rem > 20L) delay(rem)
                     }
@@ -564,13 +680,20 @@ class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 appendLog("[!] Log error: ${e.message}")
             } finally {
-                _ui.update { it.copy(isLogging = false) }
+                gps.stop()
+                IhkaLoggingService.stop(app.applicationContext)
+                _ui.update {
+                    it.copy(
+                        isLogging = false,
+                        gpsStatus = if (gps.hasLocationPermission()) "GPS ready" else "GPS off"
+                    )
+                }
             }
         }
     }
 
     private fun fmtInt(v: Int): String = if (v >= 0) v.toString() else ""
-    /** Signed temperature; -999 (no sensor / 2-zone car) becomes an empty cell like other missing values. */
+    /** Signed temperature; -999 (no sensor / 0x80 invalid / 2-zone rear) becomes an empty CSV cell. */
     private fun fmtTemp(v: Int): String = if (v == -999) "" else v.toString()
 
     fun runFlapCalibrationRoutine() {
@@ -600,6 +723,8 @@ class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 appendLog("[!] Calibration error: ${e.message}")
             } finally {
@@ -609,7 +734,21 @@ class IhkaViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun stopActiveTask() { activeJob?.cancel() }
-    fun disconnectBle() { activeJob?.cancel(); ble.disconnect() }
+
+    fun disconnectBle() {
+        activeJob?.cancel()
+        gps.stop()
+        IhkaLoggingService.stop(app.applicationContext)
+        ble.disconnect()
+    }
+
+    override fun onCleared() {
+        activeJob?.cancel()
+        gps.stop()
+        IhkaLoggingService.stop(app.applicationContext)
+        ble.disconnect()
+        super.onCleared()
+    }
 
     /** All CSV logs, newest first, flagged with whether they were shared before. */
     fun listCsvFiles(): List<CsvEntry> {
@@ -650,6 +789,28 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun hasBtPermissions(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+private fun buildConnectPermissions(): Array<String> = buildList {
+    add(Manifest.permission.BLUETOOTH_SCAN)
+    add(Manifest.permission.BLUETOOTH_CONNECT)
+    add(Manifest.permission.ACCESS_FINE_LOCATION)
+    add(Manifest.permission.ACCESS_COARSE_LOCATION)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        add(Manifest.permission.POST_NOTIFICATIONS)
+    }
+}.toTypedArray()
+
+private fun buildLocationAndNotifPermissions(): Array<String> = buildList {
+    add(Manifest.permission.ACCESS_FINE_LOCATION)
+    add(Manifest.permission.ACCESS_COARSE_LOCATION)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        add(Manifest.permission.POST_NOTIFICATIONS)
+    }
+}.toTypedArray()
+
 @Composable
 fun IhkaCockpitScreen(vm: IhkaViewModel = viewModel()) {
     val state by vm.ui.collectAsState()
@@ -657,6 +818,7 @@ fun IhkaCockpitScreen(vm: IhkaViewModel = viewModel()) {
     val context = LocalContext.current
     var showCalibConfirm by remember { mutableStateOf(false) }
     var shareEntries by remember { mutableStateOf<List<CsvEntry>?>(null) }
+    var askedLocationThisSession by remember { mutableStateOf(false) }
 
     shareEntries?.let { entries ->
         CsvShareDialog(
@@ -670,9 +832,41 @@ fun IhkaCockpitScreen(vm: IhkaViewModel = viewModel()) {
         )
     }
 
-    val permLauncher = rememberLauncherForActivityResult(
+    val connectPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants -> if (grants.values.all { it }) vm.connectAdapter() }
+    ) {
+        askedLocationThisSession = true
+        vm.onPermissionsUpdated()
+        // Only Bluetooth permissions are mandatory to connect; Location & Notifications are optional!
+        if (hasBtPermissions(context)) {
+            vm.connectAdapter()
+        }
+    }
+
+    val startLogLocationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        askedLocationThisSession = true
+        vm.onPermissionsUpdated()
+        vm.startLogging()
+    }
+
+    val initialLocationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        askedLocationThisSession = true
+        vm.onPermissionsUpdated()
+    }
+
+    // Prompt once on startup if location permission is not yet granted (covers APK upgrades where BT is already granted).
+    LaunchedEffect(Unit) {
+        if (!vm.hasLocationPermission() && !askedLocationThisSession) {
+            askedLocationThisSession = true
+            initialLocationLauncher.launch(buildLocationAndNotifPermissions())
+        } else {
+            vm.onPermissionsUpdated()
+        }
+    }
 
     if (showCalibConfirm) {
         AlertDialog(
@@ -717,24 +911,34 @@ fun IhkaCockpitScreen(vm: IhkaViewModel = viewModel()) {
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("G30/G31 IHKA ${state.zones}-zone Logger", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Text("${state.connStatus} · Rows: ${state.sampleCount}", fontSize = 12.5.sp, color = Color(0xFF64B5F6))
+                Text(
+                    "${state.connStatus} · Rows: ${state.sampleCount} · ${state.gpsStatus}",
+                    fontSize = 12.sp,
+                    color = Color(0xFF64B5F6)
+                )
             }
             ZoneModeSelector(state, onSelect = vm::setZoneMode)
             Spacer(Modifier.width(6.dp))
+            val isConnectedOrReconnecting = state.connStatus.startsWith("Connected") || state.connStatus.startsWith("Reconnect") || state.connStatus.startsWith("Rescan")
             Button(
                 onClick = {
-                    if (state.connStatus.startsWith("Connected")) vm.disconnectBle()
-                    else permLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT))
+                    if (isConnectedOrReconnecting) {
+                        vm.disconnectBle()
+                    } else if (hasBtPermissions(context) && (vm.hasLocationPermission() || askedLocationThisSession)) {
+                        vm.connectAdapter()
+                    } else {
+                        connectPermLauncher.launch(buildConnectPermissions())
+                    }
                 },
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-            ) { Text(if (state.connStatus.startsWith("Connected")) "Disconnect" else "Connect CX", fontSize = 13.sp) }
+            ) { Text(if (isConnectedOrReconnecting) "Disconnect" else "Connect CX", fontSize = 13.sp) }
         }
 
         // Row 1: Primary Global Sensors (12V Battery, Evaporator, Cabin, Windshield RLBS, Coolant)
         TileRow {
             MetricTile("12V Bus", if (s.batteryV.isNaN()) "--" else "${"%.2f".format(Locale.US, s.batteryV)}V", Color(0xFF66BB6A), Modifier.weight(0.95f))
             MetricTile("Evap", if (s.evapC.isNaN()) "--" else "${"%.1f".format(Locale.US, s.evapC)}°C", Color(0xFF29B6F6), Modifier.weight(0.95f))
-            MetricTile("Cabin", "${s.cabinC}°C", Color(0xFFFFCA28), Modifier.weight(0.85f))
+            MetricTile("Cabin", if (s.cabinC == -999) "--" else "${s.cabinC}°C", Color(0xFFFFCA28), Modifier.weight(0.85f))
             MetricTile("Glass/RH", if (s.windshieldC.isNaN()) "--" else "${"%.0f".format(Locale.US, s.windshieldC)}°/${"%.0f".format(Locale.US, s.windshieldRh)}%", Color(0xFFBA68C8), Modifier.weight(1.15f))
             MetricTile("Coolant", s.coolantC?.let { "$it°C" } ?: "--", Color(0xFFEF5350), Modifier.weight(0.9f))
         }
@@ -784,7 +988,15 @@ fun IhkaCockpitScreen(vm: IhkaViewModel = viewModel()) {
         // Action Buttons
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(
-                onClick = { if (state.isLogging) vm.stopActiveTask() else vm.startLogging() },
+                onClick = {
+                    if (state.isLogging) {
+                        vm.stopActiveTask()
+                    } else if (!vm.hasLocationPermission() && !askedLocationThisSession) {
+                        startLogLocationLauncher.launch(buildLocationAndNotifPermissions())
+                    } else {
+                        vm.startLogging()
+                    }
+                },
                 enabled = !state.isBusy,
                 colors = ButtonDefaults.buttonColors(containerColor = if (state.isLogging) Color(0xFFD32F2F) else Color(0xFF2E7D32)),
                 modifier = Modifier.weight(1.4f),
