@@ -1,6 +1,7 @@
-name: Release APK
+name: Release
 
-# Push a tag like v1.2.0 to build a signed APK and publish it as a GitHub Release.
+# Push a tag like v1.2.0 to build the signed APK, Python tools zip, and standalone Windows EXEs,
+# and publish them all as a single GitHub Release.
 on:
   push:
     tags:
@@ -10,7 +11,7 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build-apk-and-scripts:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,25 +44,88 @@ jobs:
           ./gradlew --no-daemon assembleRelease \
             -PversionName="$VERSION_NAME" \
             -PversionCode="${{ github.run_number }}"
-          APK="G30-G31-IHKA-Logger-${VERSION_NAME}.apk"
-          cp app/build/outputs/apk/release/app-release.apk "$APK"
-          echo "APK=$APK" >> "$GITHUB_ENV"
+          mkdir -p release-out
+          cp app/build/outputs/apk/release/app-release.apk \
+            "release-out/G30-G31-IHKA-Logger-${VERSION_NAME}.apk"
 
       - name: Package Python plotting tools
         run: |
           VERSION_NAME="${GITHUB_REF_NAME#v}"
-          TOOLS_ZIP="G30-G31-IHKA-Logger-python-tools-${VERSION_NAME}.zip"
-          zip -j "$TOOLS_ZIP" \
+          zip -j "release-out/G30-G31-IHKA-Logger-python-tools-${VERSION_NAME}.zip" \
             python_tools/plot_ihka_log.py \
             python_tools/plot_ihka_map.py \
             python_tools/requirements.txt
-          echo "TOOLS_ZIP=$TOOLS_ZIP" >> "$GITHUB_ENV"
+
+      - name: Upload APK and Python tools
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-and-python-tools
+          path: release-out/*
+          if-no-files-found: error
+
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: python_tools/requirements.txt
+
+      - name: Install Python dependencies and PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r python_tools/requirements.txt pyinstaller
+
+      - name: Build standalone Windows EXEs
+        shell: pwsh
+        run: |
+          pyinstaller --onefile --console --name plot_ihka_log `
+            --hidden-import matplotlib.backends.backend_tkagg `
+            python_tools/plot_ihka_log.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pyinstaller --onefile --console --name plot_ihka_map `
+            --hidden-import matplotlib.backends.backend_agg `
+            python_tools/plot_ihka_map.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke-test Windows EXEs
+        shell: pwsh
+        run: |
+          .\dist\plot_ihka_log.exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\dist\plot_ihka_map.exe --list-metrics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows EXEs
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-exes
+          path: |
+            dist/plot_ihka_log.exe
+            dist/plot_ihka_map.exe
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-apk-and-scripts, build-windows-exe]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            ${{ env.APK }}
-            ${{ env.TOOLS_ZIP }}
+            release-assets/*.apk
+            release-assets/*.zip
+            release-assets/plot_ihka_log.exe
+            release-assets/plot_ihka_map.exe
           generate_release_notes: true
           fail_on_unmatched_files: true

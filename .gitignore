@@ -23,7 +23,10 @@ local.properties
 *.keystore
 keystore.properties
 
-# Python bytecode
+# Python bytecode & PyInstaller output
 __pycache__/
 *.py[cod]
+dist/
+*.spec
+
 

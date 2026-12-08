@@ -6,11 +6,20 @@ Custom Android (Kotlin / Jetpack Compose) + Python diagnostic suite for **BMW G3
 
 ## 0. Installation
 
+### Android App
+
 **Requirements:** Android 12 or newer (`minSdk 31`) with Bluetooth LE, and an OBDLink CX adapter.
 
 1. Open the repository's **[Releases](https://github.com/JanKalin/G31-IHKA-Logger/releases)** page on your phone and download the latest `G30-G31-IHKA-Logger-X.Y.Z.apk`.
 2. Open the downloaded file. Android will ask you to allow your browser / file manager to *install unknown apps* — allow it once, then confirm the install.
 3. **Updates:** download and install the newer APK over the old one (your logs are kept). For automatic update notifications, add the repository URL to [Obtainium](https://github.com/ImranR98/Obtainium), which tracks GitHub Releases.
+
+### Desktop Plotting Tools
+
+Each GitHub Release also includes the desktop analyzers in two forms:
+
+* **Windows standalone executables (no Python required):** download **`plot_ihka_log.exe`** and **`plot_ihka_map.exe`** directly from **[Releases](https://github.com/JanKalin/G31-IHKA-Logger/releases)**. You can run them from Command Prompt / PowerShell with the exact same options shown in Sections 3–4, or drag-and-drop one or more `.csv` log files directly onto either `.exe` in File Explorer. *(Because the binaries are unsigned, Windows SmartScreen may show a warning on first run — click **More info → Run anyway**.)*
+* **Python scripts (Windows / macOS / Linux):** download **`G30-G31-IHKA-Logger-python-tools-X.Y.Z.zip`** (or clone the repo) and install `pip install -r requirements.txt`.
 
 ---
 
@@ -104,15 +113,17 @@ All outlet duct temperatures (8 on a 4-zone car, 4 on a 2-zone car) are read in 
 
 ---
 
-## 3. Desktop 5-Panel Python Analyzer (`python_tools/plot_ihka_log.py`)
+## 3. Desktop 5-Panel Analyzer (`plot_ihka_log.exe` / `python_tools/plot_ihka_log.py`)
 
-Install dependencies once on your PC:
+* **Windows standalone executable:** download `plot_ihka_log.exe` from [Releases](https://github.com/JanKalin/G31-IHKA-Logger/releases) (no Python installation needed — you can also drag-and-drop one or more `.csv` files directly onto `plot_ihka_log.exe`).
+* **From Python source:** install dependencies once on your PC:
 ```bash
 pip install -r python_tools/requirements.txt
 ```
 
 Run the 5-panel diagnostic plotter on one or more exported CSV logs (multiple logs are sorted chronologically and joined onto one continuous timeline with dashed file-boundary markers):
 ```bash
+# Using Python (replace `python python_tools/plot_ihka_log.py` with `plot_ihka_log.exe` on Windows):
 python python_tools/plot_ihka_log.py ihka_log_YYYYMMDD_HHMMSS.csv --save ihka_analysis.png
 ```
 
@@ -132,12 +143,13 @@ The 5 synchronized panels show: (1) Coolant, Ambient, Windshield Glass/Dew Point
 
 ---
 
-## 4. GPS Map-Based Plotter (`python_tools/plot_ihka_map.py`)
+## 4. GPS Map-Based Plotter (`plot_ihka_map.exe` / `python_tools/plot_ihka_map.py`)
 
-For logs recorded with **v1.1.0+** and Location permission granted, `plot_ihka_map.py` renders both a **standalone interactive HTML map** (Leaflet over OpenStreetMap / Esri Satellite + resizable synchronized multi-dataset telemetry graph where any plotted dataset can be selected as the map route color metric) and an optional **static high-resolution PNG map** — with **multi-drive overlay** and no extra Python dependencies beyond `requirements.txt`.
+For logs recorded with **v1.1.0+** and Location permission granted, `plot_ihka_map` renders both a **standalone interactive HTML map** (Leaflet over Esri Satellite / OpenStreetMap + resizable synchronized multi-dataset telemetry graph where any plotted dataset can be selected as the map route color metric) and an optional **static high-resolution PNG map** — with **multi-drive overlay** and no extra Python dependencies beyond `requirements.txt`. Windows users can use the standalone **`plot_ihka_map.exe`** from [Releases](https://github.com/JanKalin/G31-IHKA-Logger/releases) with the exact same options (or drag-and-drop CSVs onto it to generate the `_map.html` file next to the log).
 
-**Single drive (interactive HTML + open in browser):**
+**Single drive (interactive HTML + open in browser with local cached OpenStreetMap tiles):**
 ```bash
+# On Windows with the standalone binary, replace `python python_tools/plot_ihka_map.py` with `plot_ihka_map.exe`:
 python python_tools/plot_ihka_map.py ihka_log_YYYYMMDD_HHMMSS.csv --open
 ```
 
@@ -162,6 +174,13 @@ python python_tools/plot_ihka_map.py \
 | `--max-accuracy M` | `60` | Ignore GPS fixes with horizontal accuracy worse than `M` meters (`0` disables filtering). |
 | `--open` | off | Serve the generated map on `http://127.0.0.1` with an OSM-policy-compliant local tile cache and open it in your browser (press `Ctrl+C` to stop). |
 | `--serve` | off | Same as `--open` without auto-launching the browser. |
+
+**Building the Windows standalone executables locally (optional):**
+```powershell
+pip install -r python_tools/requirements.txt pyinstaller
+pyinstaller --onefile --console --name plot_ihka_log --hidden-import matplotlib.backends.backend_tkagg python_tools/plot_ihka_log.py
+pyinstaller --onefile --console --name plot_ihka_map --hidden-import matplotlib.backends.backend_agg python_tools/plot_ihka_map.py
+```
 
 ---
 
